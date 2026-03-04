@@ -14,7 +14,7 @@ import (
 
 	radix "github.com/hashicorp/go-immutable-radix"
 	"github.com/pkg/errors"
-	"github.com/soniah/gosnmp"
+	"github.com/gosnmp/gosnmp"
 )
 
 var (

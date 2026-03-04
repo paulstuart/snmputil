@@ -20,7 +20,7 @@ import (
 	"sync"
 
 	radix "github.com/hashicorp/go-immutable-radix"
-	"github.com/soniah/gosnmp"
+	"github.com/gosnmp/gosnmp"
 )
 
 // MibInfo contains all the details of a MIB entry

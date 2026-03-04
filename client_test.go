@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/pkg/errors"
-	"github.com/soniah/gosnmp"
+	"github.com/gosnmp/gosnmp"
 )
 
 const (
