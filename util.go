@@ -6,12 +6,12 @@ package snmputil
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/pkg/errors"
 	"github.com/gosnmp/gosnmp"
 )
 
@@ -79,7 +79,7 @@ func dateTime(pdu gosnmp.SnmpPDU) (interface{}, error) {
 			offset = -offset
 		}
 	default:
-		return time.Time{}, errors.Errorf("invalid octet length:%d", len(d))
+		return time.Time{}, fmt.Errorf("invalid octet length:%d", len(d))
 	}
 	year := int(d[0])<<8 + int(d[1])
 	month := time.Month(d[2])
@@ -110,7 +110,7 @@ func pduType(pdu gosnmp.SnmpPDU) (interface{}, error) {
 		case int64:
 			return uint32(pdu.Value.(int64)), nil
 		default:
-			return pdu.Value, errors.Errorf("invalid Counter32 type:%T pdu.Value:%v\n", pdu.Value, pdu.Value)
+			return pdu.Value, fmt.Errorf("invalid Counter32 type:%T pdu.Value:%v\n", pdu.Value, pdu.Value)
 		}
 	case gosnmp.Counter64:
 		switch pdu.Value.(type) {
@@ -127,7 +127,7 @@ func pduType(pdu gosnmp.SnmpPDU) (interface{}, error) {
 		case int64:
 			return uint64(pdu.Value.(int64)), nil
 		default:
-			return pdu.Value, errors.Errorf("invalid Counter64 type:%T pdu.Value:%v\n", pdu.Value, pdu.Value)
+			return pdu.Value, fmt.Errorf("invalid Counter64 type:%T pdu.Value:%v\n", pdu.Value, pdu.Value)
 		}
 	case gosnmp.OctetString:
 		s := cleanString([]byte(pdu.Value.([]uint8)))
@@ -141,7 +141,7 @@ func pduType(pdu gosnmp.SnmpPDU) (interface{}, error) {
 		}
 		return s, nil
 	default:
-		return pdu.Value, errors.Errorf("unsupported type: %x (%T), pdu.Value: %v\n", pdu.Type, pdu.Value, pdu.Value)
+		return pdu.Value, fmt.Errorf("unsupported type: %x (%T), pdu.Value: %v\n", pdu.Type, pdu.Value, pdu.Value)
 	}
 	return pdu.Value, nil
 }
@@ -155,7 +155,7 @@ func getOID(oid string) (string, error) {
 	defer mu.Unlock()
 	fixed, ok := lookupOID[oid]
 	if !ok {
-		return oid, errors.Errorf("no OID found for %s", oid)
+		return oid, fmt.Errorf("no OID found for %s", oid)
 	}
 	return fixed, nil
 }
@@ -172,7 +172,7 @@ func regexpFilter(regexps []string, keep bool) (func(string) bool, error) {
 	for _, n := range regexps {
 		re, err := regexp.Compile(n)
 		if err != nil {
-			return nil, errors.Wrapf(err, "filter pattern: %s", n)
+			return nil, fmt.Errorf("filter pattern: %s: %w", n, err)
 		}
 		filterNames = append(filterNames, re)
 	}

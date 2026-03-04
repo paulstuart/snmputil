@@ -5,10 +5,11 @@
 package snmputil
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"time"
 
-	"github.com/pkg/errors"
 	"github.com/gosnmp/gosnmp"
 )
 
@@ -44,17 +45,17 @@ func newClient(p Profile) (*gosnmp.GoSNMP, error) {
 
 	authCheck := func() error {
 		if len(p.AuthPass) < 1 {
-			return errors.Errorf("no SNMPv3 password for host %s", p.Host)
+			return errors.New("no SNMPv3 password for host " + p.Host)
 		}
 		if aProto, ok = authProto[p.AuthProto]; !ok {
-			return errors.Errorf("invalid auth protocol %s for host %s", p.AuthProto, p.Host)
+			return fmt.Errorf("invalid auth protocol %s for host %s", p.AuthProto, p.Host)
 		}
 		return nil
 	}
 
 	v3auth := func() (*gosnmp.UsmSecurityParameters, error) {
 		if len(p.AuthUser) < 1 {
-			return nil, errors.Errorf("username not found for snmpv3 host %s", p.Host)
+			return nil, fmt.Errorf("username not found for snmpv3 host %s", p.Host)
 		}
 
 		switch p.SecLevel {
@@ -80,7 +81,7 @@ func newClient(p Profile) (*gosnmp.GoSNMP, error) {
 			}
 
 			if pProto, ok = privacy[p.PrivProto]; !ok {
-				return nil, errors.Errorf("invalid in Privcy Protocol %s for host %s", p.PrivProto, p.Host)
+				return nil, fmt.Errorf("invalid in Privcy Protocol %s for host %s", p.PrivProto, p.Host)
 			}
 
 			return &gosnmp.UsmSecurityParameters{
@@ -92,7 +93,7 @@ func newClient(p Profile) (*gosnmp.GoSNMP, error) {
 			}, authCheck()
 
 		default:
-			return nil, errors.Errorf("invalid security level %s for host %s", p.SecLevel, p.Host)
+			return nil, fmt.Errorf("invalid security level %s for host %s", p.SecLevel, p.Host)
 		}
 	}
 
@@ -133,7 +134,7 @@ func newClient(p Profile) (*gosnmp.GoSNMP, error) {
 	}
 
 	if snmpLogger != nil {
-		client.Logger = snmpLogger
+		client.Logger = gosnmp.NewLogger(snmpLogger)
 	}
 
 	return client, client.Connect()

@@ -6,15 +6,15 @@
 package snmputil
 
 import (
+	"fmt"
 	"io/ioutil"
 	"log"
 	"strings"
 	"sync"
 	"time"
 
-	radix "github.com/hashicorp/go-immutable-radix"
-	"github.com/pkg/errors"
 	"github.com/gosnmp/gosnmp"
+	radix "github.com/hashicorp/go-immutable-radix"
 )
 
 var (
@@ -123,7 +123,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 			case gosnmp.OctetString:
 				lookup[pdu.Name[len(oid)+1:]] = cleanString(pdu.Value.([]byte))
 			default:
-				return errors.Errorf("unknown type: %x value: %v\n", pdu.Type, pdu.Value)
+				return fmt.Errorf("unknown type: %x value: %v\n", pdu.Type, pdu.Value)
 			}
 			return nil
 		}
@@ -165,7 +165,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 			for k, v := range crit.Aliases {
 				col, ok := cname[k]
 				if !ok {
-					return errors.Errorf("host %s does not have interface:%s", client.Target, k)
+					return fmt.Errorf("host %s does not have interface:%s", client.Target, k)
 				}
 				aliases[col] = v
 			}
@@ -247,7 +247,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 			c := time.Tick(time.Duration(crit.Refresh) * time.Second)
 			for range c {
 				if err := columnInfo(); err != nil {
-					logger.Println(errors.Wrap(err, "refresh error"))
+					logger.Println(fmt.Errorf("refresh error: %w", err))
 				}
 			}
 		}()
@@ -269,7 +269,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 		subOID := string(sub)
 		oInfo, ok := oidBase[subOID]
 		if !ok {
-			return errors.Errorf("cannot find info for OID: %s", subOID)
+			return fmt.Errorf("cannot find info for OID: %s", subOID)
 		}
 		name := v.(string)
 		if filter(name) {
@@ -303,7 +303,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 // bulkWalker applies bulk walk results to fn once all values returned (synchronously)
 func bulkWalker(client *gosnmp.GoSNMP, oid string, fn gosnmp.WalkFunc) error {
 	if len(oid) == 0 {
-		return errors.Errorf("no OID specified")
+		return fmt.Errorf("no OID specified")
 	}
 	// snmp v1 doesn't support bulkwalk
 	walk := client.BulkWalkAll
@@ -407,7 +407,7 @@ func Poller(p Profile, c Criteria, s Sender, fn ErrFunc, l *log.Logger) error {
 		}
 
 		if err = walk(oid, walker); err != nil {
-			l.Println(errors.Wrap(err, "snmp walk failed"))
+			l.Println(fmt.Errorf("snmp walk failed: %w", err))
 		}
 
 		// errors represent an event occurred, for stats
@@ -491,5 +491,5 @@ func Quit() {
 
 // DebugLogger logs all SNMP debug data to the given logger
 func DebugLogger(logger *log.Logger) {
-	snmpLogger = logger
+	snmpLogger = logger //gosnmp.NewLogger(logger)
 }

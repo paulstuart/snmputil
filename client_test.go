@@ -5,12 +5,13 @@
 package snmputil
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"testing"
 
-	"github.com/pkg/errors"
 	"github.com/gosnmp/gosnmp"
 )
 
@@ -102,7 +103,7 @@ func testSysName(client *gosnmp.GoSNMP) error {
 	}
 	pdu := packet.Variables[0]
 	if pdu.Name != sysName {
-		return errors.Errorf("pdu OID (%s) does not match that of sysName", pdu.Name)
+		return fmt.Errorf("pdu OID (%s) does not match that of sysName", pdu.Name)
 	}
 	if pdu.Value == nil {
 		return errors.New("nil value returned for sysName")

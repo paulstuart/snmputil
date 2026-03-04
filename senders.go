@@ -5,13 +5,12 @@
 package snmputil
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
 	"time"
-
-	"github.com/pkg/errors"
 )
 
 // Recipe describes how to "cook" the data
@@ -45,7 +44,7 @@ func counter(value interface{}) (uint64, error) {
 	case int32:
 		return uint64(value.(int32)), nil
 	default:
-		return 0, errors.Errorf("invalid cooked data type:%T value:%v\n", value, value)
+		return 0, fmt.Errorf("invalid cooked data type:%T value:%v\n", value, value)
 	}
 }
 
@@ -53,21 +52,21 @@ func counter(value interface{}) (uint64, error) {
 // It requires OIDTag to be true in the snmp criteria to track state
 //
 // A example:
-//    r := snmp.Recipies{
-//	   "ifHCInOctets": {"OCTETS_PER_SECOND", true, true},
-//    }
-//    sender := snmp.SampleSender(hostname)
-//    sender = snmp.StripTags(sender, []string{"oid"})
-//    sender = snmp.CalcSender(sender, r)
-//    Bulkwalker(profile, criteria, freq, sender, nil, nil) error {
 //
+//	   r := snmp.Recipies{
+//		   "ifHCInOctets": {"OCTETS_PER_SECOND", true, true},
+//	   }
+//	   sender := snmp.SampleSender(hostname)
+//	   sender = snmp.StripTags(sender, []string{"oid"})
+//	   sender = snmp.CalcSender(sender, r)
+//	   Bulkwalker(profile, criteria, freq, sender, nil, nil) error {
 func CalcSender(sender Sender, cook Recipies) Sender {
 	saved := make(map[string]dataPoint)
 	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
 		if recipe, ok := cook[name]; ok {
 			oid, ok := tags["oid"]
 			if !ok {
-				return errors.Errorf("no OID saved for calculation on: %s", name)
+				return fmt.Errorf("no OID saved for calculation on: %s", name)
 			}
 
 			var err error
@@ -182,13 +181,13 @@ func DebugSender(sender Sender, logger *log.Logger) (Sender, error) {
 // SplitSender returns a Sender that sends data to two senders
 func SplitSender(s1, s2 Sender) (Sender, error) {
 	if s1 == nil || s2 == nil {
-		return nil, errors.Errorf("sender cannot be nil")
+		return nil, fmt.Errorf("sender cannot be nil")
 	}
 	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
 		err1 := s1(name, tags, value, ts)
 		err2 := s2(name, tags, value, ts)
 		if err1 != nil && err2 != nil {
-			return errors.Wrap(err1, err2.Error())
+			return errors.Join(err1, err2)
 		}
 		if err1 != nil {
 			return err1
