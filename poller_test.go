@@ -31,7 +31,7 @@ func walkTest(t *testing.T, p Profile, c Criteria) {
 			t.Error(err)
 		}
 	}
-	testSender := func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	testSender := func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		t.Logf("Name:%s Value:%v Time:%s Tags:%v\n", name, value, ts.Start, tags)
 		return nil
 	}
@@ -54,7 +54,7 @@ func TestFilters(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	testSender := func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	testSender := func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		t.Logf("Name:%s Value:%v Time:%s Tags:%v\n", name, value, ts.Start, tags)
 		if strings.HasSuffix(name, "Time") {
 			return fmt.Errorf("did not expect name with Time suffix: %s", name)
@@ -81,7 +81,7 @@ func TestSample(t *testing.T) {
 		Regexps: []string{".*Time"},
 		Count:   1,
 	}
-	sender := func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	sender := func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		t.Logf("Host:%s Name:%s Value:%v Tags:%v\n", tags["host"], name, value, tags)
 		return nil
 	}

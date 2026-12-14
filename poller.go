@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"log"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ type TimeStamp struct {
 }
 
 // Sender sends the interpreted PDU value to be saved or whathaveyou
-type Sender func(string, map[string]string, interface{}, TimeStamp) error
+type Sender func(string, map[string]string, any, TimeStamp) error
 
 // Criteria specifies what to query and what to keep
 type Criteria struct {
@@ -224,9 +225,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 			}
 		}
 
-		for k, v := range crit.Tags {
-			t[k] = v
-		}
+		maps.Copy(t, crit.Tags)
 		return t, true
 	}
 
@@ -261,9 +260,7 @@ func bulkColumns(client *gosnmp.GoSNMP, crit Criteria, sender Sender, logger *lo
 		if !ok {
 			// we can't process further, so just send it along
 			t := make(map[string]string)
-			for k, v := range crit.Tags {
-				t[k] = v
-			}
+			maps.Copy(t, crit.Tags)
 			return sender(pdu.Name, t, pdu.Value, ts)
 		}
 		subOID := string(sub)

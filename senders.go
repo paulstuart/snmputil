@@ -29,7 +29,7 @@ type dataPoint struct {
 }
 
 // counter datatype
-func counter(value interface{}) (uint64, error) {
+func counter(value any) (uint64, error) {
 	switch value.(type) {
 	case uint:
 		return uint64(value.(uint)), nil
@@ -62,7 +62,7 @@ func counter(value interface{}) (uint64, error) {
 //	   Bulkwalker(profile, criteria, freq, sender, nil, nil) error {
 func CalcSender(sender Sender, cook Recipies) Sender {
 	saved := make(map[string]dataPoint)
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		if recipe, ok := cook[name]; ok {
 			oid, ok := tags["oid"]
 			if !ok {
@@ -112,7 +112,7 @@ func CalcSender(sender Sender, cook Recipies) Sender {
 
 // StripSender returns a sender that strips matching tags
 func StripSender(sender Sender, taglist []string) Sender {
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		for _, tag := range taglist {
 			delete(tags, tag)
 		}
@@ -122,7 +122,7 @@ func StripSender(sender Sender, taglist []string) Sender {
 
 // IntegerSender returns a sender that makes unsigned counters signed integers
 func IntegerSender(sender Sender) Sender {
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		switch value.(type) {
 		case uint:
 			value = int(value.(uint))
@@ -142,7 +142,7 @@ func RegexpSender(sender Sender, regexps []string, keep bool) (Sender, error) {
 		return nil, err
 	}
 
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		if filter(name) {
 			return nil
 		}
@@ -156,7 +156,7 @@ func DebugSender(sender Sender, logger *log.Logger) (Sender, error) {
 	if logger == nil {
 		logger = log.New(os.Stdout, "", 0)
 	}
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		host := tags["host"]
 		since := ts.Stop.Sub(ts.Start)
 		if tags != nil && len(tags) > 0 {
@@ -183,7 +183,7 @@ func SplitSender(s1, s2 Sender) (Sender, error) {
 	if s1 == nil || s2 == nil {
 		return nil, fmt.Errorf("sender cannot be nil")
 	}
-	return func(name string, tags map[string]string, value interface{}, ts TimeStamp) error {
+	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		err1 := s1(name, tags, value, ts)
 		err2 := s2(name, tags, value, ts)
 		if err1 != nil && err2 != nil {

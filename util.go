@@ -68,7 +68,7 @@ func cleanString(in []byte) string {
 }
 
 // dateTime converts snmp datetime octets into time.Time
-func dateTime(pdu gosnmp.SnmpPDU) (interface{}, error) {
+func dateTime(pdu gosnmp.SnmpPDU) (any, error) {
 	d := pdu.Value.([]byte)
 	offset := 0
 	switch len(d) {
@@ -89,7 +89,7 @@ func dateTime(pdu gosnmp.SnmpPDU) (interface{}, error) {
 }
 
 // pduType verifies and normalizes the pdu data
-func pduType(pdu gosnmp.SnmpPDU) (interface{}, error) {
+func pduType(pdu gosnmp.SnmpPDU) (any, error) {
 	switch pdu.Type {
 	case gosnmp.Integer, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Uinteger32:
 	case gosnmp.IPAddress, gosnmp.ObjectIdentifier:
