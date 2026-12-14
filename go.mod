@@ -7,4 +7,7 @@ require (
 	github.com/hashicorp/go-immutable-radix v1.3.1
 )
 
-require github.com/hashicorp/golang-lru v0.5.0 // indirect
+require (
+	github.com/golangsnmp/gomib v0.6.0 // indirect
+	github.com/hashicorp/golang-lru v0.5.0 // indirect
+)

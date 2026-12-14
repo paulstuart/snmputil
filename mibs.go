@@ -5,20 +5,19 @@
 package snmputil
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/golangsnmp/gomib"
+	gomibmib "github.com/golangsnmp/gomib/mib"
 	radix "github.com/hashicorp/go-immutable-radix"
 	"github.com/gosnmp/gosnmp"
 )
@@ -45,7 +44,7 @@ type oidInfo struct {
 }
 
 type mibFunc func(MibInfo)
-type pduReader func(gosnmp.SnmpPDU) (interface{}, error)
+type pduReader func(gosnmp.SnmpPDU) (any, error)
 
 var (
 	oidBase   = make(map[string]oidInfo)
@@ -54,12 +53,11 @@ var (
 	// oidLookup is a lookup table to find the dotted form of a symbolic name
 	lookupOID = make(map[string]string)
 
-	digi = regexp.MustCompile("([0-9]+)(\\.\\.([0-9]+))?")
-	look = regexp.MustCompile("([a-zA-Z0-9]+)\\(([0-9]+)\\)")
-	list = regexp.MustCompile("([a-zA-Z]+)\\s+{(.*)}")
+	look = regexp.MustCompile(`([a-zA-Z0-9]+)\(([0-9]+)\)`)
+	list = regexp.MustCompile(`([a-zA-Z]+)\s+{(.*)}`)
 
-	snmptranslate, _ = exec.LookPath("snmptranslate")
-	mu               sync.Mutex
+
+	mu sync.Mutex
 )
 
 func (o oidInfo) String() string {
@@ -176,157 +174,119 @@ func OIDList(mib string, oids []string, w io.Writer) error {
 	return mibTranslate(mib, printMibInfo(w))
 }
 
-// oidNames returns the OIDs and their names from the mib(s) specified
-func oidNames(mib string) (map[string]string, error) {
-	m := make(map[string]string)
-	if len(snmptranslate) == 0 {
-		return m, fmt.Errorf("snmptranslate is not found in current PATH")
-	}
-	if len(mib) == 0 {
-		mib = "ALL"
-	}
-
-	cmd := exec.Command(snmptranslate, "-Tz", "-On", "-m", mib)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return m, err
-	}
-	if err := cmd.Start(); err != nil {
-		return m, err
-	}
-
-	s := bufio.NewScanner(stdout)
-	for s.Scan() {
-		info := strings.Fields(s.Text())
-		name := strings.Trim(info[0], `"`)
-		oid := strings.Trim(info[1], `"`)
-		m[name] = "." + oid
-	}
-
-	return m, cmd.Wait()
-}
-
-// oidTranslate applies detailed OID info to fn
-func oidTranslate(mib string, oids []string, fn mibFunc) error {
-	var (
-		pipeIn  = make(chan string)
-		pipeOut = make(chan MibInfo, 32000)
-		wg      sync.WaitGroup
-	)
-
-	go func() {
-		for m := range pipeOut {
-			fn(m)
-		}
-	}()
-
-	for i := 0; i < runtime.NumCPU(); i++ {
-		wg.Add(1)
-		go func() {
-			for oid := range pipeIn {
-				m, err := parseMibInfo(mib, oid)
-				if err != nil {
-					log.Fatal(err)
-				}
-				pipeOut <- *m
-			}
-			wg.Done()
-		}()
-	}
-
-	for _, oid := range oids {
-		pipeIn <- oid
-	}
-
-	close(pipeIn)
-	wg.Wait()
-	close(pipeOut)
-	return nil
-}
-
-// mibTranslate applies detailed OID info to fn
-func mibTranslate(mib string, fn mibFunc) error {
-	info, err := oidNames(mib)
-	if err != nil {
-		return err
-	}
-	oids := make([]string, 0, len(info))
-	for _, v := range info {
-		oids = append(oids, v)
-	}
-	return oidTranslate(mib, oids, fn)
-}
-
-// parseMibInfo translates output from snmptranslate into structured data
-func parseMibInfo(mib, oid string) (*MibInfo, error) {
-	out, err := exec.Command(snmptranslate, "-Td", "-OS", "-m", mib, oid).Output()
+// oidNames returns a map of symbolic name → dotted OID for the given MIB module(s).
+func oidNames(mibName string) (map[string]string, error) {
+	mb, err := loadMIBModule(mibName)
 	if err != nil {
 		return nil, err
 	}
-	lines := make([]string, 0, 32)
-	s := bufio.NewScanner(bytes.NewReader(out))
-	for s.Scan() {
-		lines = append(lines, strings.TrimSpace(s.Text()))
+	m := make(map[string]string, len(mb.Objects()))
+	for _, obj := range mb.Objects() {
+		if oid := obj.OID(); oid != nil {
+			m[obj.Name()] = "." + oid.String()
+		}
 	}
+	return m, nil
+}
 
-	m := MibInfo{OID: oid, Name: lines[0]}
-	d := make([]string, 0, 32)
-	for i := 2; i < len(lines); i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "--") {
-			continue
-		}
-		if strings.HasPrefix(line, "::=") {
-			continue
-		}
-		if len(d) > 0 {
-			d = append(d, line)
-			continue
-		}
-		bits := strings.Split(line, "\t")
-		if len(bits) < 2 {
-			continue
-		}
-		s := strings.Join(bits[1:], "")
-		if strings.HasPrefix(s, `"`) && !strings.HasSuffix(s, `"`) {
-			start := i + 1
-			stop := i
-			for i++; i < len(lines); i++ {
-				stop = i
-				if strings.HasSuffix(lines[i], `"`) {
-					break
-				}
-			}
-			stop++
-			if len(s) > 0 {
-				s += "\n"
-			}
-			s += strings.Join(lines[start:stop], "\n")
-		}
-		str := strings.Trim(s, `"`)
-		switch bits[0] {
-		case "SYNTAX":
-			m.Syntax = str
-		case "DEFVAL":
-			m.Default = str
-		case "DISPLAY-HINT":
-			m.Hint = str
-		case "MAX-ACCESS":
-			m.Access = str
-		case "STATUS":
-			m.Status = str
-		case "UNITS":
-			m.Units = str
-		case "INDEX":
-			m.Index = str
-		case "AUGMENTS":
-			m.Augments = str
-		case "DESCRIPTION":
-			d = append(d, str)
-		}
+// loadMIBModule loads MIB data via gomib. mibName can be a colon-separated
+// list of module names, "ALL", or empty (both meaning all available modules).
+func loadMIBModule(mibName string) (*gomibmib.Mib, error) {
+	opts := []gomib.LoadOption{gomib.WithSystemPaths()}
+	if mibName != "" && mibName != "ALL" {
+		names := strings.Split(mibName, ":")
+		opts = append(opts, gomib.WithModules(names...))
 	}
-	m.Description = strings.Trim(strings.Join(d, "\n"), `"`)
-	return &m, nil
+	return gomib.Load(context.Background(), opts...)
+}
+
+// objectToMibInfo converts a gomib Object into a MibInfo.
+func objectToMibInfo(obj *gomibmib.Object) MibInfo {
+	m := MibInfo{
+		Name:        obj.Module().Name() + "::" + obj.Name(),
+		Status:      obj.Status().String(),
+		Description: obj.Description(),
+		Units:       obj.Units(),
+		Access:      obj.Access().String(),
+		Hint:        obj.EffectiveDisplayHint(),
+	}
+	if oid := obj.OID(); oid != nil {
+		m.OID = "." + oid.String()
+	}
+	if t := obj.Type(); t != nil {
+		m.Syntax = t.Name()
+	}
+	if aug := obj.Augments(); aug != nil {
+		m.Augments = aug.Name()
+	}
+	if dv := obj.DefaultValue(); !dv.IsZero() {
+		m.Default = dv.String()
+	}
+	if idx := obj.Index(); len(idx) > 0 {
+		names := make([]string, len(idx))
+		for i, e := range idx {
+			if e.Object != nil {
+				names[i] = e.Object.Name()
+			} else {
+				names[i] = e.TypeName
+			}
+		}
+		m.Index = strings.Join(names, ", ")
+	}
+	return m
+}
+
+// mibTranslate applies detailed OID info to fn for all objects in the MIB.
+func mibTranslate(mibName string, fn mibFunc) error {
+	mb, err := loadMIBModule(mibName)
+	if err != nil {
+		return err
+	}
+	for _, obj := range mb.Objects() {
+		fn(objectToMibInfo(obj))
+	}
+	return nil
+}
+
+// oidTranslate applies detailed OID info to fn for the specified OIDs.
+func oidTranslate(mibName string, oids []string, fn mibFunc) error {
+	mb, err := loadMIBModule(mibName)
+	if err != nil {
+		return err
+	}
+	for _, oidStr := range oids {
+		parsed, err := parseOID(oidStr)
+		if err != nil {
+			return fmt.Errorf("parsing OID %s: %w", oidStr, err)
+		}
+		node := mb.NodeByOID(parsed)
+		if node == nil {
+			log.Printf("OID not found: %s", oidStr)
+			continue
+		}
+		obj := node.Object()
+		if obj == nil {
+			log.Printf("no object at OID: %s", oidStr)
+			continue
+		}
+		fn(objectToMibInfo(obj))
+	}
+	return nil
+}
+
+// parseOID converts a dotted OID string (with optional leading dot) to a gomib OID.
+func parseOID(s string) (gomibmib.OID, error) {
+	s = strings.TrimPrefix(s, ".")
+	parts := strings.Split(s, ".")
+	oid := make(gomibmib.OID, len(parts))
+	for i, p := range parts {
+		v, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		oid[i] = uint32(v)
+	}
+	return oid, nil
 }
 
 // looker parses mib SYNTAX, e.g.,
@@ -360,12 +320,12 @@ func numberType(s string) pduReader {
 }
 
 func bitFormatter(m map[int]string) pduReader {
-	return func(pdu gosnmp.SnmpPDU) (interface{}, error) {
+	return func(pdu gosnmp.SnmpPDU) (any, error) {
 		data := pdu.Value.([]byte)
 		names := make([]string, 0, len(data)*8)
 		cnt := 0
 		for _, d := range data {
-			for i := 0; i < 8; i++ {
+			for range 8 {
 				if (d & 0x80) == 0x80 {
 					if name, ok := m[cnt]; ok {
 						names = append(names, name)
@@ -382,7 +342,7 @@ func bitFormatter(m map[int]string) pduReader {
 }
 
 func intFormatter(m map[int]string) pduReader {
-	return func(pdu gosnmp.SnmpPDU) (interface{}, error) {
+	return func(pdu gosnmp.SnmpPDU) (any, error) {
 		v := pdu.Value.(int)
 		if name, ok := m[v]; ok {
 			return name, nil

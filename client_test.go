@@ -6,6 +6,7 @@ package snmputil
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -57,7 +58,8 @@ func envInt(name string, value *int) {
 	}
 }
 
-func init() {
+func TestMain(m *testing.M) {
+	flag.Parse()
 	if err := LoadMIBs(oidFile, mibs); err != nil {
 		panic(err)
 	}
@@ -90,13 +92,15 @@ func init() {
 		Retries:   testRetries,
 		Timeout:   testTimeout,
 	}
+
+	os.Exit(m.Run())
 }
 
 func testSysName(client *gosnmp.GoSNMP) error {
 	oids := []string{sysName}
 	packet, err := client.Get(oids)
 	if err != nil {
-		return errors.Wrap(err, "get failed")
+		return fmt.Errorf("get failed: %w", err)
 	}
 	if len(packet.Variables) < 1 {
 		return errors.New("no packets returned for sysName")
