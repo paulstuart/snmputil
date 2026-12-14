@@ -5,12 +5,17 @@
 package snmputil
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -130,6 +135,180 @@ func mibFile(r io.Reader, fn mibFunc) error {
 		fn(m)
 	}
 	return nil
+}
+
+const (
+	// ObserviumURL is the location of the Observium community edition tarball.
+	ObserviumURL = "http://www.observium.org/observium-community-latest.tar.gz"
+
+	// CiscoURL is a tarball of the main branch of https://github.com/cisco/cisco-mibs,
+	// the official home of Cisco's MIBs since ftp.cisco.com was retired.
+	CiscoURL = "https://codeload.github.com/cisco/cisco-mibs/tar.gz/refs/heads/main"
+
+	// LibreNMSURL is a tarball of the master branch of https://github.com/librenms/librenms,
+	// whose mibs/ directory is the collection browsable at https://mibs.librenms.org/.
+	LibreNMSURL = "https://codeload.github.com/librenms/librenms/tar.gz/refs/heads/master"
+
+	// DefaultMIBDir is the root MIB directory. Each source unpacks into
+	// its own subdirectory of it, named for the source (see MIBSources).
+	DefaultMIBDir = "mibs"
+
+	observiumMIBPrefix = "observium/mibs/"
+	ciscoMIBPrefix     = "cisco-mibs-main/v2/"
+	libreNMSMIBPrefix  = "librenms-master/mibs/"
+)
+
+// MIBSources maps each MIB source name to its fetch function. The name is
+// also the source's default subdirectory of DefaultMIBDir.
+var MIBSources = map[string]func(ctx context.Context, dest string) error{
+	"observium": ObserviumMIBs,
+	"cisco":     CiscoMIBs,
+	"librenms":  LibreNMSMIBs,
+}
+
+// ObserviumMIBs downloads the Observium community tarball and unpacks its
+// MIB collection (observium/mibs/...) into dest, which defaults to
+// DefaultMIBDir/observium. It is the equivalent of:
+//
+//	curl -sL http://www.observium.org/observium-community-latest.tar.gz \
+//	  | tar -xz -C mibs/observium --strip-components=2 observium/mibs
+func ObserviumMIBs(ctx context.Context, dest string) error {
+	if dest == "" {
+		dest = path.Join(DefaultMIBDir, "observium")
+	}
+	return fetchMIBs(ctx, ObserviumURL, dest, observiumMIBPrefix, nil)
+}
+
+// CiscoMIBs downloads Cisco's MIB repository and unpacks its SNMPv2 MIBs
+// (the repo's v2/ directory) into dest, which defaults to DefaultMIBDir/cisco.
+// The v2.tar.gz and old.v2.tar.gz bundles in that directory are skipped,
+// since they only repackage the same MIBs. It is the equivalent of:
+//
+//	curl -sL https://codeload.github.com/cisco/cisco-mibs/tar.gz/refs/heads/main \
+//	  | tar -xz -C mibs/cisco --strip-components=2 --exclude='*.tar.gz' cisco-mibs-main/v2
+func CiscoMIBs(ctx context.Context, dest string) error {
+	if dest == "" {
+		dest = path.Join(DefaultMIBDir, "cisco")
+	}
+	skip := func(rel string) bool { return strings.HasSuffix(rel, ".tar.gz") }
+	return fetchMIBs(ctx, CiscoURL, dest, ciscoMIBPrefix, skip)
+}
+
+// LibreNMSMIBs downloads the LibreNMS repository and unpacks its MIB
+// collection (the repo's mibs/ directory) into dest, which defaults to
+// DefaultMIBDir/librenms. The rest of the repository is discarded.
+// It is the equivalent of:
+//
+//	curl -sL https://codeload.github.com/librenms/librenms/tar.gz/refs/heads/master \
+//	  | tar -xz -C mibs/librenms --strip-components=2 librenms-master/mibs
+func LibreNMSMIBs(ctx context.Context, dest string) error {
+	if dest == "" {
+		dest = path.Join(DefaultMIBDir, "librenms")
+	}
+	return fetchMIBs(ctx, LibreNMSURL, dest, libreNMSMIBPrefix, nil)
+}
+
+// fetchMIBs downloads the gzipped tarball at url and extracts the entries
+// under prefix into dest (created if missing, parents included), with
+// prefix stripped. Entries for which skip returns true are ignored.
+func fetchMIBs(ctx context.Context, url, dest, prefix string, skip func(rel string) bool) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetching %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetching %s: %s", url, resp.Status)
+	}
+
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
+	}
+	// os.Root confines all writes to dest, rejecting ../ and symlink escapes.
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	return untarMIBs(resp.Body, root, prefix, skip)
+}
+
+// untarMIBs extracts entries under prefix from a gzipped tar stream
+// into root, with that prefix stripped. Entries for which skip
+// (if non-nil) returns true are ignored.
+func untarMIBs(r io.Reader, root *os.Root, prefix string, skip func(rel string) bool) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	found := false
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		rel, ok := strings.CutPrefix(path.Clean(hdr.Name)+"/", prefix)
+		if !ok {
+			continue
+		}
+		found = true
+		rel = strings.TrimSuffix(rel, "/")
+		if rel == "" {
+			continue // the prefix directory itself
+		}
+		if skip != nil && skip(rel) {
+			continue
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := root.MkdirAll(rel, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := root.MkdirAll(path.Dir(rel), 0o755); err != nil {
+				return err
+			}
+			if err := writeRootFile(root, rel, hdr.FileInfo().Mode().Perm(), tr); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := root.MkdirAll(path.Dir(rel), 0o755); err != nil {
+				return err
+			}
+			_ = root.Remove(rel)
+			if err := root.Symlink(hdr.Linkname, rel); err != nil {
+				return err
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("no %s entries found in archive", prefix)
+	}
+	return nil
+}
+
+func writeRootFile(root *os.Root, name string, perm os.FileMode, r io.Reader) error {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm|0o200)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // LoadMIBs loads saved mib data or creates it

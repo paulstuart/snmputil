@@ -30,19 +30,19 @@ type dataPoint struct {
 
 // counter datatype
 func counter(value any) (uint64, error) {
-	switch value.(type) {
+	switch v := value.(type) {
 	case uint:
-		return uint64(value.(uint)), nil
+		return uint64(v), nil
 	case int:
-		return uint64(value.(int)), nil
+		return uint64(v), nil
 	case uint64:
-		return uint64(value.(uint64)), nil
+		return uint64(v), nil
 	case int64:
-		return uint64(value.(int64)), nil
+		return uint64(v), nil
 	case uint32:
-		return uint64(value.(uint32)), nil
+		return uint64(v), nil
 	case int32:
-		return uint64(value.(int32)), nil
+		return uint64(v), nil
 	default:
 		return 0, fmt.Errorf("invalid cooked data type:%T value:%v\n", value, value)
 	}
@@ -159,7 +159,7 @@ func DebugSender(sender Sender, logger *log.Logger) (Sender, error) {
 	return func(name string, tags map[string]string, value any, ts TimeStamp) error {
 		host := tags["host"]
 		since := ts.Stop.Sub(ts.Start)
-		if tags != nil && len(tags) > 0 {
+		if len(tags) > 0 {
 			t := make([]string, 0, len(tags))
 			for k, v := range tags {
 				if k == "host" {
