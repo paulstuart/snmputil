@@ -116,9 +116,13 @@ type DeviceInfo struct {
 	// Truncated is set if MaxRequests stopped the search early.
 	Truncated bool `json:",omitempty"`
 
-	// Interfaces and Neighbors are collected if ProbeOptions.Topology is set.
+	// The rest is collected if ProbeOptions.Topology is set.
 	Interfaces []Interface `json:",omitempty"`
 	Neighbors  []Neighbor  `json:",omitempty"`
+	// ChassisID is the device's own LLDP chassis ID, which its
+	// neighbors report as theirs (Neighbor.ChassisID).
+	ChassisID     string `json:",omitempty"`
+	ChassisIDType string `json:",omitempty"`
 }
 
 // Capability is an entry of the agent's sysORTable.
@@ -166,6 +170,9 @@ func Probe(ctx context.Context, host string, creds Credentials, opts ProbeOption
 			return info, err
 		}
 		if info.Neighbors, err = readNeighbors(client, info.Interfaces); err != nil {
+			return info, err
+		}
+		if info.ChassisIDType, info.ChassisID, _, err = readLocalChassis(client); err != nil {
 			return info, err
 		}
 	}

@@ -29,6 +29,8 @@ type Interface struct {
 	MAC         string `json:",omitempty"` // ifPhysAddress
 	AdminStatus string `json:",omitempty"`
 	OperStatus  string `json:",omitempty"`
+	// Addrs are the interface's IP addresses.
+	Addrs []string `json:",omitempty"`
 }
 
 // Neighbor is a directly connected device reported by a discovery
@@ -107,12 +109,59 @@ var interfaceColumns = []string{
 	ifNameCol, ifHighSpeedCol, ifAliasCol,
 }
 
+// IP address to ifIndex mappings: IP-MIB ipAddressIfIndex covers IPv4
+// and IPv6; agents that lack it still have RFC1213 ipAdEntIfIndex (IPv4).
+const (
+	oidIpAddressIfIndex = ".1.3.6.1.2.1.4.34.1.3"
+	oidIpAddressType    = ".1.3.6.1.2.1.4.34.1.4" // unicast(1), anycast(2), broadcast(3)
+	oidIpAdEntIfIndex   = ".1.3.6.1.2.1.4.20.1.2"
+)
+
 func readInterfaces(client *gosnmp.GoSNMP) ([]Interface, error) {
-	pdus, err := walkColumns(client, interfaceColumns)
+	pdus, err := walkColumns(client, append(interfaceColumns, oidIpAddressIfIndex, oidIpAddressType, oidIpAdEntIfIndex))
 	if err != nil {
 		return nil, err
 	}
 	return parseInterfaces(pdus), nil
+}
+
+// parseAddrs maps ifIndex to IP addresses, from ipAddressIfIndex
+// (index: addrType.addrLen.addr) or ipAdEntIfIndex (index: the IPv4
+// address) results. Broadcast addresses, which ipAddressTable lists
+// alongside the interface's own, are left out.
+func parseAddrs(pdus []gosnmp.SnmpPDU) map[int][]string {
+	broadcast := map[string]bool{} // ipAddressTable index
+	for _, pdu := range pdus {
+		if rest, ok := strings.CutPrefix(normalOID(pdu.Name), oidIpAddressType+"."); ok && pduInt(pdu) == 3 {
+			broadcast[rest] = true
+		}
+	}
+	addrs := map[int][]string{}
+	add := func(ifIndex int, a string) {
+		if !slices.Contains(addrs[ifIndex], a) {
+			addrs[ifIndex] = append(addrs[ifIndex], a)
+		}
+	}
+	for _, pdu := range pdus {
+		name := normalOID(pdu.Name)
+		if rest, ok := strings.CutPrefix(name, oidIpAddressIfIndex+"."); ok {
+			if broadcast[rest] {
+				continue
+			}
+			idx := oidArcs(rest)
+			if len(idx) < 2 {
+				continue
+			}
+			if a, ok := indexAddr(idx[0], idx[1:]); ok {
+				add(int(pduInt(pdu)), a)
+			}
+		} else if rest, ok := strings.CutPrefix(name, oidIpAdEntIfIndex+"."); ok {
+			if a, err := netip.ParseAddr(rest); err == nil && a.Is4() {
+				add(int(pduInt(pdu)), a.String())
+			}
+		}
+	}
+	return addrs
 }
 
 // walkColumns walks each of the given subtrees, returning every result.
@@ -178,6 +227,11 @@ func parseInterfaces(pdus []gosnmp.SnmpPDU) []Interface {
 			ifc.Speed = hs * 1_000_000
 		}
 	}
+	for i, a := range parseAddrs(pdus) {
+		if ifc := byIndex[i]; ifc != nil {
+			ifc.Addrs = a
+		}
+	}
 	ifs := make([]Interface, 0, len(byIndex))
 	for _, ifc := range byIndex {
 		ifs = append(ifs, *ifc)
@@ -188,6 +242,9 @@ func parseInterfaces(pdus []gosnmp.SnmpPDU) []Interface {
 
 // LLDP-MIB (IEEE 802.1AB-2005) tables.
 const (
+	oidLldpLocChassisIdSubtype = ".1.0.8802.1.1.2.1.3.1.0"
+	oidLldpLocChassisId        = ".1.0.8802.1.1.2.1.3.2.0"
+
 	oidLldpLocPortEntry  = ".1.0.8802.1.1.2.1.3.7.1"
 	oidLldpRemEntry      = ".1.0.8802.1.1.2.1.4.1.1"
 	oidLldpRemManAddrEnt = ".1.0.8802.1.1.2.1.4.2.1"
@@ -209,6 +266,32 @@ func readNeighbors(client *gosnmp.GoSNMP, ifs []Interface) ([]Neighbor, error) {
 		ns = []Neighbor{} // none found, as opposed to not collected
 	}
 	return ns, nil
+}
+
+// readLocalChassis reads the device's own LLDP chassis ID: the ID its
+// neighbors report for it. ok is false if the device does not run LLDP.
+func readLocalChassis(client *gosnmp.GoSNMP) (kind, id string, ok bool, err error) {
+	pkt, err := client.Get([]string{oidLldpLocChassisIdSubtype, oidLldpLocChassisId})
+	if err != nil {
+		return "", "", false, fmt.Errorf("reading LLDP chassis ID: %w", err)
+	}
+	var subtype int64
+	var raw []byte
+	for _, v := range pkt.Variables {
+		switch normalOID(v.Name) {
+		case oidLldpLocChassisIdSubtype:
+			if v.Type == gosnmp.Integer {
+				subtype = pduInt(v)
+			}
+		case oidLldpLocChassisId:
+			raw, _ = v.Value.([]byte)
+		}
+	}
+	if subtype == 0 || len(raw) == 0 {
+		return "", "", false, nil
+	}
+	kind, id = lldpID(subtype, raw, lldpChassisSubtypes, 4)
+	return kind, id, true, nil
 }
 
 // lldpKey identifies a row of lldpRemTable: its local port and remote index

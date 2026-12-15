@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -74,6 +75,19 @@ func main() {
 				ArgsUsage: "host",
 				Flags:     probeFlags(),
 				Action:    interfaces,
+			},
+			{
+				Name:      "map",
+				Usage:     "build a network map from `scan --topology` output (files, or stdin)",
+				ArgsUsage: "[scan.jsonl...]",
+				Flags: []cli.Flag{
+					&cli.StringFlag{
+						Name:  "format",
+						Value: "json",
+						Usage: "json, or dot for Graphviz (e.g. | dot -Tsvg > map.svg)",
+					},
+				},
+				Action: netMap,
 			},
 			{
 				Name:      "scan",
@@ -323,4 +337,47 @@ func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func netMap(_ context.Context, cmd *cli.Command) error {
+	format := cmd.String("format")
+	if format != "json" && format != "dot" {
+		return fmt.Errorf("unknown format %q: want json or dot", format)
+	}
+	var devices []*snmputil.DeviceInfo
+	read := func(name string, r io.Reader) error {
+		dec := json.NewDecoder(r)
+		for {
+			var res snmputil.ScanResult
+			if err := dec.Decode(&res); err == io.EOF {
+				return nil
+			} else if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			if res.Info != nil {
+				devices = append(devices, res.Info)
+			}
+		}
+	}
+	if cmd.NArg() == 0 {
+		if err := read("stdin", os.Stdin); err != nil {
+			return err
+		}
+	}
+	for _, name := range cmd.Args().Slice() {
+		f, err := os.Open(name)
+		if err != nil {
+			return err
+		}
+		err = read(name, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	m := snmputil.BuildMap(devices)
+	if format == "dot" {
+		return m.WriteDOT(os.Stdout)
+	}
+	return printJSON(m)
 }

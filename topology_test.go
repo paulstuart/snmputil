@@ -1,6 +1,7 @@
 package snmputil
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestParseInterfaces(t *testing.T) {
 		Type: "ethernetCsmacd", MTU: 9216, Speed: 10_000_000_000,
 		MAC: "00:1c:73:aa:bb:05", AdminStatus: "up", OperStatus: "up",
 	}
-	if ifs[0] != want {
+	if !reflect.DeepEqual(ifs[0], want) {
 		t.Errorf("got  %+v\nwant %+v", ifs[0], want)
 	}
 	if !slices.IsSortedFunc(ifs, func(a, b Interface) int { return a.Index - b.Index }) {
@@ -222,5 +223,22 @@ func TestIndexAddr(t *testing.T) {
 		if a, ok := indexAddr(1, bad); ok {
 			t.Errorf("indexAddr(1, %v) = %q, want failure", bad, a)
 		}
+	}
+}
+
+func TestParseAddrs(t *testing.T) {
+	v6 := ".2.16.32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.1" // 2001:db8::1
+	got := parseAddrs([]gosnmp.SnmpPDU{
+		intPDU(oidIpAddressIfIndex+".1.4.10.0.0.1", 5),
+		intPDU(oidIpAddressIfIndex+v6, 5),
+		intPDU(oidIpAdEntIfIndex+".10.0.0.1", 5), // same address, older table
+		intPDU(oidIpAdEntIfIndex+".192.0.2.9", 7),
+		intPDU(oidIpAddressIfIndex+".4.20.254.128.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.0.2", 5), // ipv6z: skipped
+		intPDU(oidIpAddressIfIndex+".1.4.10.0.0.255", 5),
+		intPDU(oidIpAddressType+".1.4.10.0.0.255", 3), // broadcast: skipped
+		intPDU(oidIpAddressType+".1.4.10.0.0.1", 1),
+	})
+	if !slices.Equal(got[5], []string{"10.0.0.1", "2001:db8::1"}) || !slices.Equal(got[7], []string{"192.0.2.9"}) {
+		t.Errorf("got %v", got)
 	}
 }

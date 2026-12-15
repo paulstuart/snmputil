@@ -45,7 +45,8 @@ judgment, not survey data; revise it as we learn from users.
 | Find the MIB modules a device has data for | ✅ | `Probe`: sparse walk + sysORTable |
 | Parallel scanning of hosts and CIDR ranges | ✅ | `Scan`, `mibinfo scan` |
 | Interfaces and LLDP/CDP neighbors per device | ✅ | `Interfaces`, `Neighbors`; `ProbeOptions.Topology`, `mibinfo scan -t` |
-| Joining neighbor reports into links between scanned devices | ⬜ | Next step toward the network map |
+| Joining neighbor reports into links between scanned devices | ✅ | `BuildMap`, `mibinfo map`; JSON or Graphviz DOT |
+| Device IPs and LLDP chassis IDs, for matching neighbors to devices | ✅ | `Interface.Addrs`, `DeviceInfo.ChassisID` |
 | Device profile rules (sysObjectID/sysDescr → OS → MIBs to poll) | ⬜ | LibreNMS OS definitions as a possible source |
 | MAC OUI → vendor lookup | ⬜ | IEEE registry; for devices without SNMP |
 | Storing results between runs (inventory database) | ⬜ | Needed before most of the rows below |
@@ -75,7 +76,7 @@ judgment, not survey data; revise it as we learn from users.
 | Serial numbers, asset tags | 1 | ⬜ | ⬜ | ENTITY-MIB `entPhysicalSerialNum` |
 | Interfaces (type, speed, MTU, status, LAG) | 1 | 🟡 | 🟡 | `Interfaces`: IF-MIB name, type, speed, MTU, status, alias. No LAG membership yet (IEEE8023-LAG-MIB) |
 | MAC addresses on interfaces | 1 | 🟡 | ✅ | `Interface.MAC` from `ifPhysAddress` |
-| Cables and cable tracing | 1 | ⬜ | 🟡 | `Neighbors`: LLDP and CDP give each link's two ends. Not yet joined into links; bridge tables still to do |
+| Cables and cable tracing | 1 | 🟡 | 🟡 | `BuildMap` joins LLDP/CDP reports into links, confirmed when both ends report. Bridge tables still to do |
 | Front/rear (patch panel) ports | 2 | ⬜ | ➖ | Passive; not visible over SNMP |
 | Console ports, console server ports | 2 | ⬜ | ➖ | |
 | Power ports, power outlets | 2 | ⬜ | 🟡 | Only on smart PDUs (e.g. PowerNet-MIB) |
@@ -97,7 +98,7 @@ judgment, not survey data; revise it as we learn from users.
 
 | NetBox feature | Tier | Model | Discover | Notes |
 |---|---|---|---|---|
-| IP addresses (assigned to interfaces) | 1 | ⬜ | ⬜ | IP-MIB `ipAddressTable` |
+| IP addresses (assigned to interfaces) | 1 | 🟡 | ✅ | `Interface.Addrs`: IP-MIB `ipAddressTable`, RFC1213 `ipAddrTable` as fallback |
 | Prefixes (nesting, utilization) | 1 | ⬜ | ⬜ | From interface addresses and routing tables |
 | VRFs, route targets | 2 | ⬜ | 🟡 | MPLS-L3VPN-STD-MIB where supported |
 | Aggregates, RIRs | 2 | ⬜ | ➖ | Administrative |
@@ -184,7 +185,7 @@ judgment, not survey data; revise it as we learn from users.
 | Prometheus metrics | 3 | ⬜ | |
 | Plugins | 3 | ⬜ | |
 | Web UI | 1 | ⬜ | |
-| Topology / network map views | — | ⬜ | Plugin-only in NetBox; a core goal here |
+| Topology / network map views | — | 🟡 | Plugin-only in NetBox; a core goal here. `mibinfo map --format dot` renders with Graphviz |
 | Push to / pull from NetBox (API sync) | — | ⬜ | Lets NetBox users adopt us without switching |
 
 ## Open questions
