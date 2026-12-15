@@ -15,3 +15,13 @@ It supports:
   * Overide column aliases with custom labels
   * Auto throttling of requests - never poll faster than device can respond
 
+
+Testing
+-------
+
+Unit tests run with `go test ./...`. For testing discovery against an
+emulated data center (leaf-spine fabric, servers, simulated vendor devices),
+see [docs/test_environment.md](docs/test_environment.md).
+
+Planned work is in [TODO.md](TODO.md), and progress toward NetBox feature
+parity in [docs/netbox-parity.md](docs/netbox-parity.md).
