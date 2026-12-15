@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +22,16 @@ func main() {
 				Usage:   "mibs to reference (colon-separated, e.g. JUNIPER-IF-MIB:NS-ROOT-MIB)",
 			},
 			&cli.StringFlag{
+				Name:    "dir",
+				Aliases: []string{"d"},
+				Value:   snmputil.DefaultMIBDir,
+				Usage:   "root directory of downloaded MIB collections",
+				Action: func(_ context.Context, _ *cli.Command, dir string) error {
+					snmputil.MIBDir = dir
+					return nil
+				},
+			},
+			&cli.StringFlag{
 				Name:    "file",
 				Aliases: []string{"f"},
 				Usage:   "filename to save to (default: stdout)",
@@ -34,15 +43,7 @@ func main() {
 				Name:      "download",
 				Usage:     "fetch MIB collections, each into DIR/<source> (sources: all, cisco, librenms, observium)",
 				ArgsUsage: "[source...]",
-				Flags: []cli.Flag{
-					&cli.StringFlag{
-						Name:    "dir",
-						Aliases: []string{"d"},
-						Value:   snmputil.DefaultMIBDir,
-						Usage:   "root directory to unpack MIBs into",
-					},
-				},
-				Action: download,
+				Action:    download,
 			},
 		},
 	}
@@ -72,20 +73,21 @@ func list(_ context.Context, cmd *cli.Command) error {
 
 func download(ctx context.Context, cmd *cli.Command) error {
 	root := cmd.String("dir")
-	sources := cmd.Args().Slice()
-	if len(sources) == 0 || slices.Contains(sources, "all") {
-		sources = slices.Sorted(maps.Keys(snmputil.MIBSources))
-	}
-	for _, name := range sources {
-		if _, ok := snmputil.MIBSources[name]; !ok {
+	want := cmd.Args().Slice()
+	all := len(want) == 0 || slices.Contains(want, "all")
+	for _, name := range want {
+		if name != "all" && !slices.ContainsFunc(snmputil.MIBSources, func(s snmputil.MIBSource) bool { return s.Name == name }) {
 			return fmt.Errorf("unknown MIB source %q", name)
 		}
 	}
-	for _, name := range sources {
-		dest := filepath.Join(root, name)
-		fmt.Printf("fetching %s MIBs into %s\n", name, dest)
-		if err := snmputil.MIBSources[name](ctx, dest); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+	for _, src := range snmputil.MIBSources {
+		if !all && !slices.Contains(want, src.Name) {
+			continue
+		}
+		dest := filepath.Join(root, src.Name)
+		fmt.Printf("fetching %s MIBs into %s\n", src.Name, dest)
+		if err := src.Fetch(ctx, dest); err != nil {
+			return fmt.Errorf("%s: %w", src.Name, err)
 		}
 	}
 	return nil

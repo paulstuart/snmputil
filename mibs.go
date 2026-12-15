@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,10 @@ type MibInfo struct {
 	Augments    string
 	Status      string
 	Description string
+	// Enums maps the values of an enumerated INTEGER to their labels.
+	Enums map[int]string `json:",omitempty"`
+	// Bits maps the bit positions of a BITS value to their labels.
+	Bits map[int]string `json:",omitempty"`
 }
 
 type oidInfo struct {
@@ -116,6 +121,14 @@ func pduFunc(m MibInfo) pduReader {
 	if m.Hint == "2d-1d-1d,1d:1d:1d.1d,1a1d:1d" {
 		return dateTime
 	}
+	if len(m.Bits) > 0 {
+		return bitFormatter(m.Bits)
+	}
+	if len(m.Enums) > 0 {
+		return intFormatter(m.Enums)
+	}
+	// Caches written before Enums/Bits existed carry the labels in
+	// Syntax, e.g. "INTEGER {up(1), down(2)}".
 	if fn := numberType(m.Syntax); fn != nil {
 		return fn
 	}
@@ -158,13 +171,26 @@ const (
 	libreNMSMIBPrefix  = "librenms-master/mibs/"
 )
 
-// MIBSources maps each MIB source name to its fetch function. The name is
-// also the source's default subdirectory of DefaultMIBDir.
-var MIBSources = map[string]func(ctx context.Context, dest string) error{
-	"observium": ObserviumMIBs,
-	"cisco":     CiscoMIBs,
-	"librenms":  LibreNMSMIBs,
+// MIBSource is a downloadable MIB collection.
+type MIBSource struct {
+	// Name is the source's name, and its subdirectory of the MIB directory.
+	Name string
+	// Fetch downloads the collection into dest ("" for its default).
+	Fetch func(ctx context.Context, dest string) error
 }
+
+// MIBSources lists the MIB collections in search order: when a module
+// is found in more than one, the first source listed wins. Vendor-official
+// collections come first, then the broader community ones.
+var MIBSources = []MIBSource{
+	{"cisco", CiscoMIBs},
+	{"librenms", LibreNMSMIBs},
+	{"observium", ObserviumMIBs},
+}
+
+// MIBDir is the root directory searched for downloaded MIB collections
+// (see MIBSources). Set it before loading MIBs to use another location.
+var MIBDir = DefaultMIBDir
 
 // ObserviumMIBs downloads the Observium community tarball and unpacks its
 // MIB collection (observium/mibs/...) into dest, which defaults to
@@ -370,13 +396,79 @@ func oidNames(mibName string) (map[string]string, error) {
 
 // loadMIBModule loads MIB data via gomib. mibName can be a colon-separated
 // list of module names, "ALL", or empty (both meaning all available modules).
+// Modules are searched for in each MIBSources subdirectory of MIBDir that
+// exists, in order, and then in the system (net-snmp/libsmi) MIB paths.
 func loadMIBModule(mibName string) (*gomibmib.Mib, error) {
-	opts := []gomib.LoadOption{gomib.WithSystemPaths()}
+	sources, err := mibSources(MIBDir)
+	if err != nil {
+		return nil, err
+	}
+	opts := []gomib.LoadOption{gomib.WithSource(sources...)}
 	if mibName != "" && mibName != "ALL" {
 		names := strings.Split(mibName, ":")
 		opts = append(opts, gomib.WithModules(names...))
 	}
 	return gomib.Load(context.Background(), opts...)
+}
+
+var (
+	sourceMu    sync.Mutex
+	sourceCache = map[string][]gomib.Source{}
+)
+
+// mibSources returns a gomib source for each MIBSources collection found
+// under root, in search order. Indexing walks every file, so the result
+// is cached per root; a collection downloaded later in the life of the
+// process is not seen.
+func mibSources(root string) ([]gomib.Source, error) {
+	sourceMu.Lock()
+	defer sourceMu.Unlock()
+	if srcs, ok := sourceCache[root]; ok {
+		return srcs, nil
+	}
+	var srcs []gomib.Source
+	for _, ms := range MIBSources {
+		dir := path.Join(root, ms.Name)
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			continue
+		}
+		src, err := gomib.DirTree(dir)
+		if err != nil {
+			return nil, fmt.Errorf("indexing %s: %w", dir, err)
+		}
+		srcs = append(srcs, src)
+	}
+	// System (net-snmp/libsmi) MIB paths come last, as a fallback.
+	// gomib.WithSystemPaths would add these, but its Dir sources list
+	// a symlink to a directory (e.g. Debian's /usr/share/snmp/mibs/iana)
+	// as a module, which makes loading all modules fail.
+	for _, dir := range gomib.DiscoverSystemPaths() {
+		src, err := gomib.Dir(dir)
+		if err != nil {
+			continue
+		}
+		srcs = append(srcs, filesOnly{Source: src, dir: dir})
+	}
+	sourceCache[root] = srcs
+	return srcs, nil
+}
+
+// filesOnly is a gomib.Source for a single directory that leaves
+// directories out of its module list.
+type filesOnly struct {
+	gomib.Source
+	dir string
+}
+
+func (s filesOnly) ListModules() ([]string, error) {
+	names, err := s.Source.ListModules()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		fi, err := os.Stat(path.Join(s.dir, name))
+		return err == nil && fi.IsDir()
+	}), nil
 }
 
 // objectToMibInfo converts a gomib Object into a MibInfo.
@@ -398,6 +490,8 @@ func objectToMibInfo(obj *gomibmib.Object) MibInfo {
 	if aug := obj.Augments(); aug != nil {
 		m.Augments = aug.Name()
 	}
+	m.Enums = namedValues(obj.EffectiveEnums())
+	m.Bits = namedValues(obj.EffectiveBits())
 	if dv := obj.DefaultValue(); !dv.IsZero() {
 		m.Default = dv.String()
 	}
@@ -411,6 +505,18 @@ func objectToMibInfo(obj *gomibmib.Object) MibInfo {
 			}
 		}
 		m.Index = strings.Join(names, ", ")
+	}
+	return m
+}
+
+// namedValues converts gomib enum or bit definitions to a value → label map.
+func namedValues(nvs []gomibmib.NamedValue) map[int]string {
+	if len(nvs) == 0 {
+		return nil
+	}
+	m := make(map[int]string, len(nvs))
+	for _, nv := range nvs {
+		m[int(nv.Value)] = nv.Label
 	}
 	return m
 }
@@ -500,7 +606,10 @@ func numberType(s string) pduReader {
 
 func bitFormatter(m map[int]string) pduReader {
 	return func(pdu gosnmp.SnmpPDU) (any, error) {
-		data := pdu.Value.([]byte)
+		data, ok := pdu.Value.([]byte)
+		if !ok {
+			return pdu.Value, fmt.Errorf("BITS value is %T, not []byte", pdu.Value)
+		}
 		names := make([]string, 0, len(data)*8)
 		cnt := 0
 		for _, d := range data {
@@ -522,7 +631,10 @@ func bitFormatter(m map[int]string) pduReader {
 
 func intFormatter(m map[int]string) pduReader {
 	return func(pdu gosnmp.SnmpPDU) (any, error) {
-		v := pdu.Value.(int)
+		v, ok := pdu.Value.(int)
+		if !ok {
+			return pdu.Value, fmt.Errorf("enumerated value is %T, not int", pdu.Value)
+		}
 		if name, ok := m[v]; ok {
 			return name, nil
 		}

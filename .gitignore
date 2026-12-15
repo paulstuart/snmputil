@@ -24,6 +24,7 @@ _testmain.go
 *.prof
 *.bak
 
+mibinfo
 cmd/mibinfo/mibinfo
 
 mibs
