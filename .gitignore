@@ -28,4 +28,5 @@ mibinfo
 cmd/mibinfo/mibinfo
 
 mibs
+oids.json
 

@@ -417,16 +417,37 @@ var (
 )
 
 // mibSources returns a gomib source for each MIBSources collection found
-// under root, in search order. Indexing walks every file, so the result
-// is cached per root; a collection downloaded later in the life of the
-// process is not seen.
+// under root, in search order, followed by the system MIB paths.
+// Indexing walks every file, so the result is cached per root; a
+// collection downloaded later in the life of the process is not seen.
 func mibSources(root string) ([]gomib.Source, error) {
 	sourceMu.Lock()
 	defer sourceMu.Unlock()
 	if srcs, ok := sourceCache[root]; ok {
 		return srcs, nil
 	}
+	colls, err := collectionSources(root)
+	if err != nil {
+		return nil, err
+	}
 	var srcs []gomib.Source
+	for _, c := range colls {
+		srcs = append(srcs, c.src)
+	}
+	srcs = append(srcs, systemSources()...)
+	sourceCache[root] = srcs
+	return srcs, nil
+}
+
+type collection struct {
+	name string
+	src  gomib.Source
+}
+
+// collectionSources returns a gomib source for each MIBSources collection
+// found under root, in search order.
+func collectionSources(root string) ([]collection, error) {
+	var colls []collection
 	for _, ms := range MIBSources {
 		dir := path.Join(root, ms.Name)
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -436,12 +457,17 @@ func mibSources(root string) ([]gomib.Source, error) {
 		if err != nil {
 			return nil, fmt.Errorf("indexing %s: %w", dir, err)
 		}
-		srcs = append(srcs, src)
+		colls = append(colls, collection{ms.Name, src})
 	}
-	// System (net-snmp/libsmi) MIB paths come last, as a fallback.
-	// gomib.WithSystemPaths would add these, but its Dir sources list
-	// a symlink to a directory (e.g. Debian's /usr/share/snmp/mibs/iana)
-	// as a module, which makes loading all modules fail.
+	return colls, nil
+}
+
+// systemSources returns sources for the system (net-snmp/libsmi) MIB paths.
+// gomib.WithSystemPaths would add these, but its Dir sources list a
+// symlink to a directory (e.g. Debian's /usr/share/snmp/mibs/iana) as a
+// module, which makes loading all modules fail.
+func systemSources() []gomib.Source {
+	var srcs []gomib.Source
 	for _, dir := range gomib.DiscoverSystemPaths() {
 		src, err := gomib.Dir(dir)
 		if err != nil {
@@ -449,8 +475,7 @@ func mibSources(root string) ([]gomib.Source, error) {
 		}
 		srcs = append(srcs, filesOnly{Source: src, dir: dir})
 	}
-	sourceCache[root] = srcs
-	return srcs, nil
+	return srcs
 }
 
 // filesOnly is a gomib.Source for a single directory that leaves

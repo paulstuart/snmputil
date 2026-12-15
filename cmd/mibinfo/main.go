@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/paulstuart/snmputil"
 	"github.com/urfave/cli/v3"
@@ -44,6 +46,43 @@ func main() {
 				Usage:     "fetch MIB collections, each into DIR/<source> (sources: all, cisco, librenms, observium)",
 				ArgsUsage: "[source...]",
 				Action:    download,
+			},
+			{
+				Name:   "index",
+				Usage:  "rebuild the OID index of the downloaded MIB collections (done by download too)",
+				Action: index,
+			},
+			{
+				Name:      "probe",
+				Usage:     "find working credentials for a device, identify it, and list the MIB modules it has data for",
+				ArgsUsage: "host",
+				Flags: []cli.Flag{
+					&cli.StringSliceFlag{
+						Name:    "community",
+						Aliases: []string{"c"},
+						Usage:   "SNMPv2c community to try (repeatable; default public unless --creds is given)",
+					},
+					&cli.StringFlag{
+						Name:  "creds",
+						Usage: "JSON file of credentials to try: {\"Hosts\": {host: [Profile...]}, \"Defaults\": [Profile...]}",
+					},
+					&cli.IntFlag{
+						Name:  "port",
+						Value: 161,
+						Usage: "agent UDP port for the --community credentials",
+					},
+					&cli.DurationFlag{
+						Name:  "timeout",
+						Value: 2 * time.Second,
+						Usage: "timeout per request",
+					},
+					&cli.IntFlag{
+						Name:  "max-requests",
+						Value: 5000,
+						Usage: "most GETNEXT requests to spend finding MIB modules",
+					},
+				},
+				Action: probe,
 			},
 		},
 	}
@@ -90,5 +129,53 @@ func download(ctx context.Context, cmd *cli.Command) error {
 			return fmt.Errorf("%s: %w", src.Name, err)
 		}
 	}
+	return index(ctx, cmd)
+}
+
+func index(ctx context.Context, cmd *cli.Command) error {
+	root := cmd.String("dir")
+	fmt.Printf("indexing MIB collections in %s\n", root)
+	if err := snmputil.WriteOIDIndex(ctx, root); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s\n", filepath.Join(root, snmputil.OIDIndexFile))
 	return nil
+}
+
+func probe(ctx context.Context, cmd *cli.Command) error {
+	if cmd.NArg() != 1 {
+		return fmt.Errorf("usage: mibinfo probe [options] host")
+	}
+	host := cmd.Args().First()
+
+	var creds snmputil.Credentials
+	if name := cmd.String("creds"); name != "" {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &creds); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	communities := cmd.StringSlice("community")
+	if len(communities) == 0 && cmd.String("creds") == "" {
+		communities = []string{"public"}
+	}
+	for _, c := range communities {
+		creds.Defaults = append(creds.Defaults, snmputil.Profile{Version: "2c", Community: c, Port: int(cmd.Int("port"))})
+	}
+
+	info, err := snmputil.Probe(ctx, host, creds, snmputil.ProbeOptions{
+		Timeout:     cmd.Duration("timeout"),
+		MaxRequests: int(cmd.Int("max-requests")),
+	})
+	if info != nil {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if encErr := enc.Encode(info); encErr != nil && err == nil {
+			err = encErr
+		}
+	}
+	return err
 }
