@@ -61,6 +61,9 @@ type ProbeOptions struct {
 	Root string
 	// Index maps OIDs to modules. Default: LoadOIDIndex(MIBDir).
 	Index *OIDIndex
+	// Topology also collects the device's interfaces and its LLDP and
+	// CDP neighbors.
+	Topology bool
 }
 
 func (o *ProbeOptions) setDefaults() error {
@@ -112,6 +115,10 @@ type DeviceInfo struct {
 	Requests int
 	// Truncated is set if MaxRequests stopped the search early.
 	Truncated bool `json:",omitempty"`
+
+	// Interfaces and Neighbors are collected if ProbeOptions.Topology is set.
+	Interfaces []Interface `json:",omitempty"`
+	Neighbors  []Neighbor  `json:",omitempty"`
 }
 
 // Capability is an entry of the agent's sysORTable.
@@ -151,7 +158,18 @@ func Probe(ctx context.Context, host string, creds Credentials, opts ProbeOption
 	if err := capabilities(client, info, opts.Index); err != nil {
 		return info, err
 	}
-	return info, sparseWalk(ctx, client, info, opts)
+	if err := sparseWalk(ctx, client, info, opts); err != nil {
+		return info, err
+	}
+	if opts.Topology {
+		if info.Interfaces, err = readInterfaces(client); err != nil {
+			return info, err
+		}
+		if info.Neighbors, err = readNeighbors(client, info.Interfaces); err != nil {
+			return info, err
+		}
+	}
+	return info, nil
 }
 
 // FindProfile returns the first of the candidate credentials for host

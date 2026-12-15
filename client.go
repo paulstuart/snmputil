@@ -14,13 +14,14 @@ import (
 )
 
 const (
-	defaultPort = 161
+	defaultPort    = 161
+	defaultTimeout = 2 * time.Second
 )
 
 // Profile contains the settings needed to establish an SNMP connection
 type Profile struct {
 	Host, Community, Version string
-	Port, Timeout, Retries   int
+	Port, Timeout, Retries   int // Timeout is in seconds (default 2)
 	// for SNMP v3
 	SecLevel, AuthUser, AuthPass, AuthProto, PrivProto, PrivPass string
 }
@@ -105,11 +106,16 @@ func newClient(p Profile) (*gosnmp.GoSNMP, error) {
 	if p.Port == 0 {
 		p.Port = defaultPort
 	}
+	// gosnmp treats a zero timeout as already expired.
+	timeout := time.Duration(p.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
 
 	client := &gosnmp.GoSNMP{
 		Target:  p.Host,
 		Port:    uint16(p.Port),
-		Timeout: time.Duration(p.Timeout) * time.Second,
+		Timeout: timeout,
 		Retries: p.Retries,
 	}
 

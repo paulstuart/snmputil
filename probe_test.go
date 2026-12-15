@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -112,5 +113,36 @@ func TestOIDIndex(t *testing.T) {
 	// base modules are, so their nodes are indexed too.
 	if _, ok := ix.Name(".1.3.6.1.4.1"); !ok {
 		t.Error("enterprises missing from index")
+	}
+}
+
+func TestExpandHosts(t *testing.T) {
+	tests := []struct {
+		specs []string
+		want  []string
+	}{
+		{[]string{"10.0.0.0/30"}, []string{"10.0.0.1", "10.0.0.2"}},
+		{[]string{"10.0.0.5/31"}, []string{"10.0.0.4", "10.0.0.5"}},
+		{[]string{"10.0.0.7/32", "router1", "10.0.0.7"}, []string{"10.0.0.7", "router1"}},
+		{[]string{"2001:db8::/126"}, []string{"2001:db8::", "2001:db8::1", "2001:db8::2", "2001:db8::3"}},
+		{[]string{" ", ""}, nil},
+	}
+	for _, tt := range tests {
+		got, err := ExpandHosts(tt.specs...)
+		if err != nil {
+			t.Errorf("%v: %v", tt.specs, err)
+			continue
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("ExpandHosts(%v) = %v, want %v", tt.specs, got, tt.want)
+		}
+	}
+	if hosts, _ := ExpandHosts("10.0.0.0/16"); len(hosts) != 1<<16-2 {
+		t.Errorf("/16: got %d hosts", len(hosts))
+	}
+	for _, bad := range []string{"10.0.0.0/15", "2001:db8::/64", "10.0.0.0/33"} {
+		if _, err := ExpandHosts(bad); err == nil {
+			t.Errorf("ExpandHosts(%s): expected an error", bad)
+		}
 	}
 }
